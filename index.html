@@ -1,0 +1,287 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Road Reel – turn your trips into video</title>
+<meta name="description" content="Free tool that turns your road trips into a vertical map video.">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Figtree:wght@500;600;700&display=swap">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/maplibre-gl@5.6.0/dist/maplibre-gl.css">
+<script src="https://cdn.jsdelivr.net/npm/maplibre-gl@5.6.0/dist/maplibre-gl.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/mp4-muxer@5.2.2/build/mp4-muxer.js"></script>
+<style>
+:root{color-scheme:dark;--bg:#0f1412;--card:#19201c;--field:#232c27;--ink:#eef1ec;--mute:#9daa9f;--acc:#7ee0a1}
+*{box-sizing:border-box}[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--ink);font:500 16px/1.5 Figtree,system-ui,sans-serif}
+main,footer{max-width:560px;margin:auto;padding:20px 16px}
+h1{margin:8px 0 0;font-size:32px}p{color:var(--mute);margin:6px 0 16px}
+.card{background:var(--card);border-radius:16px;padding:14px;margin:12px 0}
+.head{display:flex;justify-content:space-between;align-items:center;margin-bottom:8px}
+.stop{display:flex;gap:6px;margin:8px 0;position:relative}
+input,select{flex:1;min-width:0;width:100%;font:inherit;color:inherit;background:var(--field);border:0;border-radius:10px;padding:11px 12px}
+button,a.btn{font:600 15px Figtree,system-ui,sans-serif;border:0;border-radius:10px;padding:11px 16px;min-height:44px;background:var(--field);color:inherit;cursor:pointer;text-decoration:none;text-align:center}
+.icon{width:44px;padding:0;flex:none}.wide{width:100%}
+.go,a.btn{background:var(--acc);color:#0c1a11}
+:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+.sug{position:absolute;z-index:5;left:0;right:0;top:100%;background:var(--field);border-radius:10px;box-shadow:0 10px 30px #000a;overflow:hidden}
+.sug button{display:block;width:100%;text-align:left;border-radius:0}
+.row{display:flex;gap:8px;margin:10px 0;flex-wrap:wrap}.row>*{flex:1}
+#err{color:#ffab9c;min-height:24px}
+#pop{position:fixed;inset:0;background:#000d;z-index:10;display:flex;align-items:center;justify-content:center;padding:16px;overflow:auto}
+.box{background:var(--card);border-radius:18px;padding:16px;width:min(380px,100%);text-align:center;margin:auto}
+#out{display:block;margin:auto;height:48vh;max-width:100%;aspect-ratio:9/16;object-fit:contain;background:#000;border-radius:12px}
+progress{width:100%;height:10px;accent-color:var(--acc)}
+#map{position:fixed;left:0;top:0;width:360px;height:640px;opacity:0;pointer-events:none;z-index:-1}
+footer{color:var(--mute);font-size:13px;text-align:center}footer a{color:var(--ink)}
+</style>
+</head>
+<body>
+<main>
+<h1>Road Reel</h1>
+<p>Type your stops in order and get a vertical video of your journey. Free, and made in your browser.</p>
+<div id="trips"></div>
+<button id="add" class="wide">+ Add another trip</button>
+<div class="row">
+<select id="sp" aria-label="Speed"><option value="1.4">Relaxed</option><option value="1" selected>Normal</option><option value=".6">Quick</option></select>
+<select id="ql" aria-label="Quality"><option value="1">720p</option><option value="1.5" selected>1080p</option></select>
+<select id="fp" aria-label="Frame rate"><option value="30" selected>30 fps</option><option value="60">60 fps</option></select>
+</div>
+<div class="row"><button id="play">Preview</button><button class="go" id="rec">Create video</button></div>
+<div id="err" role="alert"></div>
+</main>
+<footer>
+<div>Made by Arnav · <a href="https://instagram.com/arnavpurohit_" target="_blank" rel="noopener">@arnavpurohit_</a></div>
+<div>Imagery: NASA GIBS, Sentinel-2 cloudless by EOX. Search: Photon. Routes: OSRM. Map data © OpenStreetMap contributors. India boundary: DataMeet.</div>
+</footer>
+<div id="pop" hidden><div class="box" role="dialog" aria-modal="true" aria-labelledby="head">
+<h2 id="head" style="margin:0 0 8px">Please wait</h2>
+<canvas id="out" width="1080" height="1920"></canvas>
+<progress id="bar" max="1" value="0"></progress>
+<p id="msg" role="status"></p>
+<div class="row"><a class="btn" id="dl" hidden>Download</a><button id="share" hidden>Share</button><button id="stop">Cancel</button></div>
+</div></div>
+<div id="map"></div>
+<script>
+const $=id=>document.getElementById(id),cv=$('out'),ctx=cv.getContext('2d'),msg=t=>$('msg').textContent=t,wait=ms=>new Promise(r=>setTimeout(r,ms));
+const km=(a,b)=>{const r=Math.PI/180;return 12742*Math.asin(Math.sqrt(Math.sin((b[1]-a[1])*r/2)**2+Math.cos(a[1]*r)*Math.cos(b[1]*r)*Math.sin((b[0]-a[0])*r/2)**2))};
+async function search(text){
+const r=await fetch('https://photon.komoot.io/api/?limit=6&lang=en&lat=22&lon=79&layer=city&layer=locality&layer=district&q='+encodeURIComponent(text),{signal:AbortSignal.timeout(15000)});
+if(!r.ok)throw new Error('Place search is busy. Try again in a minute.');
+return(await r.json()).features.map(({properties:p,geometry:g})=>({name:p.name,state:p.state||'',country:p.country||'',cc:p.countrycode,c:g.coordinates}))}
+const sub2=p=>p.cc==='IN'?p.state:[p.state,p.country].filter(Boolean).join(', ');
+const region=p=>p.cc==='IN'?p.state||'India':p.country;
+
+// Trips editor
+let trips=[[{q:''},{q:''}]];
+try{const t=JSON.parse(localStorage.getItem('roadreel'));if(t?.length)trips=t}catch(e){}
+const save=()=>{try{localStorage.setItem('roadreel',JSON.stringify(trips))}catch(e){}};
+const el=(tag,props={},...kids)=>{const e=Object.assign(document.createElement(tag),props);e.append(...kids);return e};
+const button=(text,label,onclick,cls='icon')=>el('button',{type:'button',textContent:text,title:label,ariaLabel:label,className:cls,onclick});
+function render(){save();$('trips').replaceChildren(...trips.map((trip,i)=>el('div',{className:'card'},
+el('div',{className:'head'},el('strong',{textContent:'Trip '+(i+1)}),button('Delete trip','Delete trip '+(i+1),()=>{if(trip.some(s=>s.q)&&!confirm('Delete this trip?'))return;trips.splice(i,1);if(!trips.length)trips=[[{q:''},{q:''}]];render()},'')),
+...trip.map((s,j)=>stopRow(trip,s,j)),
+el('div',{className:'row'},button('+ Add stop','Add stop',()=>{trip.push({q:''});render()},''),button('Return to start','Return to start',()=>{if(trip[0].q){trip.push({...trip[0]});render()}},'')))))}
+function stopRow(trip,s,j){
+const list=el('div',{className:'sug',hidden:true});let timer,seq=0;
+const input=el('input',{value:s.q,placeholder:j?'Next stop':'Starting town',autocomplete:'off',ariaLabel:'Stop '+(j+1)});
+input.oninput=()=>{s.q=input.value;delete s.place;save();clearTimeout(timer);const n=++seq;list.hidden=true;
+if(s.q.trim().length<3)return;timer=setTimeout(async()=>{try{const found=await search(s.q);if(n!==seq)return;
+list.replaceChildren(...found.map(p=>button([p.name,sub2(p)].filter(Boolean).join(', '),p.name,()=>{s.place=p;s.q=p.name+(p.state?', '+p.state:'');render()},'')));list.hidden=!found.length}catch(e){}},400)};
+input.onblur=()=>setTimeout(()=>{list.hidden=true},250);
+// Pasting "Bikaner, Jaipur, Delhi" or one town per line makes several stops
+input.onpaste=e=>{const parts=e.clipboardData.getData('text').split(/[,\n]+/).map(x=>x.trim()).filter(Boolean);
+if(parts.length<2)return;e.preventDefault();trip.splice(j,s.q?0:1,...parts.map(q=>({q})));render()};
+return el('div',{className:'stop'},input,button('↑','Move stop up',()=>{if(j){[trip[j-1],trip[j]]=[trip[j],trip[j-1]];render()}}),button('✕','Remove stop',()=>{trip.splice(j,1);if(!trip.length)trip.push({q:''});render()}),list)}
+$('add').onclick=()=>{trips.push([{q:''},{q:''}]);render()};render();
+let cancelled=false,goal=1;
+const check=()=>{if(cancelled)throw new Error('Cancelled.')};
+// Smooth recording: every frame is drawn, waited for, then encoded at exactly 1/30 s.
+let offline=false,clock=0,enc=null,mux=null,encError=null,frames=0;
+let fps=30,light=false,began=0;
+const now=()=>offline?clock:performance.now();
+async function recorder(){
+const width=cv.width,height=cv.height,bitrate=q>1?12e6:8e6;
+if(window.VideoEncoder&&window.Mp4Muxer)for(const codec of['avc1.64002A','avc1.4D002A','avc1.42002A']){
+const cfg={codec,width,height,bitrate,framerate:fps};
+if(!(await VideoEncoder.isConfigSupported(cfg)).supported)continue;
+mux=new Mp4Muxer.Muxer({target:new Mp4Muxer.ArrayBufferTarget(),video:{codec:'avc',width,height},fastStart:'in-memory'});
+encError=null;frames=0;clock=performance.now();offline=true;
+enc=new VideoEncoder({output:(c,m)=>mux.addVideoChunk(c,m),error:e=>encError=e});
+enc.configure(cfg);
+return async()=>{if(encError)throw encError;await enc.flush();enc.close();mux.finalize();return new Blob([mux.target.buffer],{type:'video/mp4'})}}
+const mimeType=['video/webm;codecs=vp9','video/webm','video/mp4'].find(t=>MediaRecorder.isTypeSupported(t)),chunks=[];
+const r=new MediaRecorder(cv.captureStream(30),{mimeType,videoBitsPerSecond:bitrate});r.ondataavailable=e=>chunks.push(e.data);r.start();
+return()=>new Promise(done=>{r.onstop=()=>done(new Blob(chunks,{type:r.mimeType}));r.stop()})}
+
+let q=1.5,ready=false,busy=false,city=null,ghost=null,title=null,plus=null,totals=null;
+const COLORS=['#4c9dff','#e8833a','#b06cf5','#2ecc71','#ef4f5f'];
+const NATION={India:'#2f8bff'};
+const fc=f=>({type:'FeatureCollection',features:f}),line=(c,color)=>({type:'Feature',properties:{color},geometry:{type:'LineString',coordinates:c}}),pt=c=>({type:'Feature',properties:{},geometry:{type:'Point',coordinates:c}});
+const raster=(url,maxzoom)=>({type:'raster',tileSize:128,maxzoom,tiles:[url]});
+const map=new maplibregl.Map({container:'map',center:[80,22],zoom:1.6,maxPitch:60,interactive:false,pixelRatio:3,maxTileCacheSize:800,attributionControl:false,fadeDuration:0,canvasContextAttributes:{preserveDrawingBuffer:true,antialias:false},
+style:{version:8,projection:{type:'globe'},sources:{
+globe:raster('https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/BlueMarble_ShadedRelief_Bathymetry/default/GoogleMapsCompatible_Level8/{z}/{y}/{x}.jpg',8),
+near:raster('https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless_3857/default/g/{z}/{y}/{x}.jpg',13)},
+layers:[{id:'globe',type:'raster',source:'globe',paint:{'raster-fade-duration':0}},
+{id:'near',type:'raster',source:'near',minzoom:3,paint:{'raster-fade-duration':0,'raster-opacity':['interpolate',['linear'],['zoom'],3.5,0,5,1]}}],
+sky:{'atmosphere-blend':['interpolate',['linear'],['zoom'],0,.8,5,.4,7,0]}}});
+const borders={};
+map.on('load',async()=>{
+// India's outline comes only from DataMeet, which includes all of Jammu & Kashmir and Ladakh
+try{const r=await fetch('https://raw.githubusercontent.com/datameet/maps/master/Country/india-composite.geojson');if(!r.ok)throw 0;
+const g=await r.json();borders.India=(g.features||[g]).map(f=>f.geometry||f)}
+catch(e){$('err').textContent='The map didn’t load. Check your internet and reload.';return}
+for(const id of['hi','r','cur','d'])map.addSource(id,{type:'geojson',data:fc([])});
+const color=['get','color'],layout={'line-cap':'round','line-join':'round'};
+map.addLayer({id:'hi-fill',type:'fill',source:'hi',paint:{'fill-color':color,'fill-opacity':['interpolate',['linear'],['zoom'],3,.28,5.5,0]}});
+map.addLayer({id:'hi-line',type:'line',source:'hi',layout,paint:{'line-color':color,'line-width':2}});
+for(const s of['r','cur']){map.addLayer({id:s+'-edge',type:'line',source:s,layout,paint:{'line-color':'rgba(0,0,0,.45)','line-width':5.5}});
+map.addLayer({id:s,type:'line',source:s,layout,paint:{'line-color':color,'line-width':3}})}
+map.addLayer({id:'d',type:'circle',source:'d',paint:{'circle-radius':3.5,'circle-color':'#fff','circle-stroke-color':'rgba(255,255,255,.45)','circle-stroke-width':3}});
+ready=true});
+
+const box=(x,y,w,h,r,c)=>{ctx.fillStyle=c;ctx.beginPath();ctx.roundRect(x,y,w,h,r);ctx.fill()};
+const font=(s,w=700)=>ctx.font=`${w} ${s}px Figtree,system-ui,sans-serif`;
+function label(text,x,y,size){font(size);ctx.textAlign='center';ctx.textBaseline='middle';ctx.fillStyle='#fff';ctx.fillText(text,x,y+2,560)}
+// City label: pops in with a bounce and sends out rings when the line lands
+function bubble({place,color,born=0,alpha=1}){
+const p=map.project(place.c),c=map.getCenter(),px=p.x*2,py=p.y*2;
+if(alpha<=0||km([c.lng,c.lat],place.c)>4500||px<-80||px>800||py<0||py>1340)return;
+const age=now()-born,t=born?Math.min(1,age/500):1,pop=1+2.7*(t-1)**3+1.7*(t-1)**2;
+ctx.save();ctx.globalAlpha=alpha;
+if(born&&age<2400)for(let k=0;k<3;k++){const u=age/900-k/3;if(u<0)continue;const r=u%1;
+ctx.strokeStyle=`rgba(255,255,255,${(1-r)*alpha})`;ctx.lineWidth=4*(1-r)+1;ctx.beginPath();ctx.arc(px,py,10+r*75,0,7);ctx.stroke()}
+ctx.translate(Math.max(190,Math.min(530,px)),py);ctx.scale(pop,pop);
+const st=sub2(place);font(24);const sw=Math.min(600,ctx.measureText(st).width+44);font(46);const w=Math.min(560,ctx.measureText(place.name).width)+60;
+ctx.globalAlpha=.75*alpha;box(-w/2,-132,w,70,35,color);box(-sw/2,-80,sw,54,27,color);ctx.globalAlpha=alpha;
+label(place.name,0,-97,46);label(st,0,-48,24);ctx.restore()}
+// Waits until the map has every tile and line for this camera position
+async function settle(){
+for(;;){
+while(document.hidden)await wait(500);
+const ok=await new Promise(res=>{const done=v=>{clearTimeout(timer);map.off('idle',idle);res(v)},idle=()=>done(true),timer=setTimeout(()=>done(false),20000);map.once('idle',idle);map.triggerRepaint()});
+if(ok||!document.hidden)return}}
+async function frame(){
+check();
+if(!offline)return new Promise(r=>requestAnimationFrame(r));
+await settle();draw();
+if(encError)throw encError;
+const f=new VideoFrame(cv,{timestamp:Math.round(frames*1e6/fps),duration:Math.round(1e6/fps)});
+enc.encode(f,{keyFrame:frames%(2*fps)===0});f.close();frames++;clock+=1000/fps;
+while(enc.encodeQueueSize>4&&!encError)await wait(10);
+if(frames%10===0){const p=Math.min(.99,frames/goal),left=Math.ceil((Date.now()-began)/frames*Math.max(0,goal-frames)/60000);$('bar').value=p;msg(`${Math.round(p*100)}% done, about ${left} min left. Keep this tab open and on screen.`)}}
+function draw(){
+const g=cv.width/720;ctx.setTransform(g,0,0,g,0,0);
+ctx.fillStyle='#222324';ctx.fillRect(0,0,720,1280);
+if(ready)ctx.drawImage(map.getCanvas(),0,0,720,1280);
+ctx.shadowColor='rgba(0,0,0,.6)';ctx.shadowBlur=light?0:12;
+if(ghost)bubble(ghost);
+if(city)bubble(city);
+if(plus!==null){font(56);const n='+'+plus.toLocaleString('en-IN'),w=ctx.measureText(n).width;ctx.textAlign='left';ctx.textBaseline='alphabetic';ctx.fillStyle='#fff';ctx.fillText(n,360-(w+48)/2,860);
+font(28);ctx.fillStyle='#d5d9d3';ctx.fillText('km',360-(w+48)/2+w+10,860)}
+if(title)label(title,360,1140,70);
+if(totals){ctx.globalAlpha=Math.min(1,(now()-totals.t)/700);ctx.textAlign='center';ctx.textBaseline='middle';
+totals.rows.forEach(([n,label],i)=>{const y=900+i*120;font(72);ctx.fillStyle=COLORS[[0,3,4][i]];ctx.fillText(n,360,y);font(28,600);ctx.fillStyle='#fff';ctx.fillText(label,360,y+54)});ctx.globalAlpha=1}
+ctx.shadowBlur=0;
+font(11,500);ctx.textAlign='center';ctx.textBaseline='alphabetic';ctx.fillStyle='rgba(255,255,255,.6)';
+ctx.fillText('NASA GIBS · Sentinel-2 cloudless s2maps.eu by EOX (Copernicus Sentinel data 2016)',360,1256);
+ctx.fillText('Boundary: DataMeet · Distances: © OpenStreetMap contributors',360,1272);
+}
+(function loop(){if(busy&&!offline)draw();requestAnimationFrame(loop)})();
+
+function arc(a,b){const dx=b[0]-a[0],dy=b[1]-a[1],m=[(a[0]+b[0])/2-dy*.12,(a[1]+b[1])/2+dx*.12];
+return Array.from({length:121},(_,i)=>{const t=i/120,u=1-t;return[0,1].map(k=>u*u*a[k]+2*u*t*m[k]+t*t*b[k])})}
+const DIST={};
+// Road distance by land; straight-line for flights, or if the road service fails
+async function distance(a,b){
+const key=a.c+';'+b.c;if(DIST[key])return DIST[key];
+try{const j=await(await fetch('https://router.project-osrm.org/route/v1/driving/'+key+'?overview=false',{signal:AbortSignal.timeout(15000)})).json();await wait(1100);return DIST[key]=j.routes[0].distance/1000}
+catch(e){return km(a.c,b.c)}}
+const zoomFor=d=>Math.max(2.2,Math.min(7.6,Math.log2(27000/Math.max(d,1))));
+const NEAR=7.2,midZoom=d=>Math.max(2.2,Math.min(NEAR-1.2,zoomFor(d)-.2)),lerp=(a,b,t)=>a+(b-a)*t;
+const tiles=()=>Promise.race([new Promise(r=>{map.once('idle',r);map.triggerRepaint()}),wait(3000)]);
+const ease=t=>t*t*(3-2*t);
+async function tween(ms,step){
+if(offline){const n=Math.max(1,Math.round(ms*fps/1000));for(let i=1;i<=n;i++){step(ease(i/n));await frame()}return}
+const t0=performance.now();for(;;){const t=Math.max(0,Math.min(1,(performance.now()-t0)/ms));step(ease(t));await frame();if(t>=1)return}}
+const hold=ms=>tween(ms,()=>{});
+// Camera move on our own clock; the centre follows the zoom so big zooms don't swing
+function fly(to,ms){
+const c=map.getCenter(),t=maplibregl.LngLat.convert(to.center),z=map.getZoom(),p=map.getPitch(),b=map.getBearing(),dz=to.zoom-z;
+return tween(ms,u=>{const k=Math.abs(dz)<.01?u:(1-2**(-dz*u))/(1-2**-dz);
+map.jumpTo({center:[lerp(c.lng,t.lng,k),lerp(c.lat,t.lat,k)],zoom:z+dz*u,pitch:lerp(p,to.pitch,u),bearing:lerp(b,to.bearing||0,u)})})}
+async function animate(legs,sp,total){
+const set=(id,f)=>map.getSource(id).setData(fc(f)),done=[],dots=[],seen=[],shapes=[];
+const visit=n=>{if(seen.includes(n))return false;seen.push(n);for(const geometry of borders[n]||[])shapes.push({type:'Feature',properties:{color:NATION[n]},geometry});set('hi',shapes);return true};
+for(const id of['hi','r','cur','d'])set(id,[]);
+const first=legs[0].a;
+map.jumpTo({center:[80,22],zoom:1.6,pitch:0});visit(first.country);const states=new Set([region(first)]);title=region(first);await tiles();await hold(2500*sp);title=null;
+await fly({center:first.c,zoom:NEAR,pitch:25},2000*sp);
+dots.push(pt(first.c));set('d',dots);city={place:first,color:COLORS[0],born:now()};await hold(900*sp);
+for(let i=0;i<legs.length;i++){const{a,b,d,path}=legs[i],color=COLORS[i%COLORS.length],mid=midZoom(d),fresh=!seen.includes(b.country),newState=!states.has(region(b));states.add(region(b));
+const c=map.getCenter();if(km([c.lng,c.lat],a.c)>1){city=null;await fly({center:a.c,zoom:NEAR,pitch:25},1500*sp)}
+const z0=map.getZoom(),p0=map.getPitch(),b0=map.getBearing(),origin=city||{place:a,color};
+city=origin;ghost={place:b,color,alpha:.55};
+// Zoom out, chase the line, zoom back in
+await tween(Math.min(6800,3600+d*.65)*sp,t=>{const at=t*120,n=Math.min(119,Math.floor(at)),f=at-n,head=[0,1].map(k=>path[n][k]+(path[n+1][k]-path[n][k])*f),z=lerp(z0,NEAR,t);
+map.jumpTo({center:head,zoom:z-(z-mid)*Math.sin(Math.PI*t)**2,pitch:lerp(p0,25,t),bearing:lerp(b0,0,t)});
+set('cur',[line([...path.slice(0,n+1),head],color)]);plus=Math.round(d*t);origin.alpha=Math.min(1,Math.max(0,(.5-t)*4));
+if(fresh&&t>.5)visit(b.country)});
+done.push(line(path,color));set('r',done);set('cur',[]);dots.push(pt(b.c));set('d',dots);
+ghost=null;city={place:b,color,born:now()};if(newState)title=region(b);
+// Hover over the city: push in, tilt and turn
+await tween(2000*sp,t=>map.jumpTo({zoom:NEAR+.5*t,pitch:25+22*t,bearing:8*t}));
+await hold((newState?900:250)*sp);title=null;plus=null}
+city=null;
+const all=new maplibregl.LngLatBounds();legs.forEach(l=>l.path.forEach(c=>all.extend(c)));
+const end=map.cameraForBounds(all,{padding:{top:40,bottom:250,left:35,right:35},maxZoom:5});
+await fly({center:end.center,zoom:end.zoom,pitch:0},3500);await hold(200);
+totals={t:now(),rows:total};await hold(5500)}
+
+const message=()=>$('msg').textContent;
+// Length of the finished animation in milliseconds, for the progress bar
+const length=(legs,sp)=>(2500+2000+900)*sp+9200+legs.reduce((t,l,i)=>t+(Math.min(6800,3600+l.d*.65)+2000+600+(i&&km(legs[i-1].b.c,l.a.c)>1?1500:0))*sp,0);
+let url,file;
+async function go(record){
+if(busy)return;$('err').textContent='';
+if(!ready){$('err').textContent='The map is still loading. Try again in a few seconds.';return}
+const filled=trips.map(t=>t.filter(s=>s.q.trim())).filter(t=>t.length);
+if(!filled.length||filled.some(t=>t.length<2)){$('err').textContent='Each trip needs at least two stops.';return}
+if(record&&!window.VideoEncoder&&!window.MediaRecorder){$('err').textContent='This browser can’t make videos. Try the latest Chrome.';return}
+busy=true;cancelled=false;$('pop').hidden=false;$('dl').hidden=$('share').hidden=true;$('stop').textContent='Cancel';
+$('head').textContent=record?'Please wait, creating your video':'Preview';$('bar').hidden=!record;$('bar').value=0;
+let stop,lock,done=false;
+try{
+if(record)lock=await navigator.wakeLock?.request('screen').catch(()=>null);
+light=!record;fps=+$('fp').value;q=light?.75:+$('ql').value;map.setPixelRatio(2*q);cv.width=720*q;cv.height=1280*q;draw();
+await document.fonts.load('700 46px Figtree');
+const legs=[],places=new Set(),regions=new Set(),countries=new Set();
+for(const t of filled){let a;for(const s of t){check();
+if(!s.place){msg('Finding '+s.q+'…');s.place=(await search(s.q))[0];if(!s.place)throw new Error(`Couldn’t find “${s.q}”. Check the spelling.`);await wait(500)}
+const b=s.place;places.add(b.c+'');regions.add(region(b));countries.add(b.country);
+if(a&&km(a.c,b.c)>.5){msg('Measuring '+a.name+' to '+b.name+'…');legs.push({a,b,d:await distance(a,b),path:arc(a.c,b.c)})}a=b}}
+save();if(!legs.length)throw new Error('Add at least two different places.');
+const sum=Math.round(legs.reduce((t,l)=>t+l.d,0)),n=countries.size>1?countries.size:regions.size;
+const total=[[n,countries.size>1?'countries':n>1?'states and regions':'state'],[sum.toLocaleString('en-IN')+' km','total distance'],[places.size,'places']];
+const sp=+$('sp').value;goal=Math.round(length(legs,sp)/1000*fps);
+msg('Loading the map…');check();map.jumpTo({center:legs[0].a.c,zoom:NEAR});await tiles();
+if(record)stop=await recorder();
+began=Date.now();
+msg(offline?'Starting. Keep this tab open and on screen.':record?'Recording live. Keep this tab open and on screen.':'Playing preview…');
+await animate(legs,sp,total);
+if(stop){const blob=await stop();if(!blob.size)throw new Error('The video came out empty. Try 720p.');
+const ext=blob.type.includes('mp4')?'mp4':'webm';file=new File([blob],'road-reel.'+ext,{type:blob.type});
+if(url)URL.revokeObjectURL(url);url=URL.createObjectURL(blob);const a=$('dl');a.href=url;a.download=file.name;a.hidden=false;
+$('share').hidden=!navigator.canShare?.({files:[file]});$('head').textContent='Your video is ready';$('bar').value=1;msg(`${Math.round(blob.size/1e6)} MB. Download it before closing this tab.`)}
+else{$('head').textContent='Preview finished';msg('Happy with it? Close this and tap Create video.')}
+done=true;$('stop').textContent='Close';
+}catch(e){$('pop').hidden=true;if(!cancelled)$('err').textContent=e.message||'Something went wrong. Please try again.'}
+if(enc&&enc.state!=='closed')enc.close();lock?.release();
+offline=false;enc=mux=null;city=ghost=title=plus=totals=null;busy=false;if(!done)$('pop').hidden=true}
+$('stop').onclick=()=>{if(!busy){$('pop').hidden=true;return}if($('bar').hidden||confirm('Stop making this video?')){cancelled=true;msg('Cancelling…')}};
+$('share').onclick=()=>navigator.share({files:[file]}).catch(()=>{});
+addEventListener('beforeunload',e=>{if(busy)e.preventDefault()});
+$('play').onclick=()=>go(false);$('rec').onclick=()=>go(true);
+</script>
+</body>
+</html>
