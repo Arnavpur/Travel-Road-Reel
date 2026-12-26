@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230f1412'/%3E%3Cpath d='M8 24C8 14 24 18 24 8' fill='none' stroke='%237ee0a1' stroke-width='3' stroke-linecap='round'/%3E%3Ccircle cx='8' cy='24' r='3.5' fill='%23fff'/%3E%3Ccircle cx='24' cy='8' r='3.5' fill='%23fff'/%3E%3C/svg%3E">
 <title>Road Reel – turn your trips into video</title>
 <meta name="description" content="Free tool that turns your road trips into a vertical map video.">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Figtree:wght@500;600;700&display=swap">
@@ -51,7 +52,7 @@ footer{color:var(--mute);font-size:13px;text-align:center}footer a{color:var(--i
 </main>
 <footer>
 <div>Made by Arnav · <a href="https://instagram.com/arnavpurohit_" target="_blank" rel="noopener">@arnavpurohit_</a></div>
-<div>Imagery: NASA GIBS, Sentinel-2 cloudless by EOX. Search: Photon. Routes: OSRM. Map data © OpenStreetMap contributors. India boundary: DataMeet.</div>
+<div>Imagery: NASA GIBS, Sentinel-2 cloudless by EOX. Search: <a href="https://open-meteo.com" target="_blank" rel="noopener">Open-Meteo</a> (GeoNames), Photon, Nominatim. Routes: OSRM. Map data © OpenStreetMap contributors. India boundary: DataMeet.</div>
 </footer>
 <div id="pop" hidden><div class="box" role="dialog" aria-modal="true" aria-labelledby="head">
 <h2 id="head" style="margin:0 0 8px">Please wait</h2>
@@ -64,10 +65,20 @@ footer{color:var(--mute);font-size:13px;text-align:center}footer a{color:var(--i
 <script>
 const $=id=>document.getElementById(id),cv=$('out'),ctx=cv.getContext('2d'),msg=t=>$('msg').textContent=t,wait=ms=>new Promise(r=>setTimeout(r,ms));
 const km=(a,b)=>{const r=Math.PI/180;return 12742*Math.asin(Math.sqrt(Math.sin((b[1]-a[1])*r/2)**2+Math.cos(a[1]*r)*Math.cos(b[1]*r)*Math.sin((b[0]-a[0])*r/2)**2))};
-async function search(text){
-const r=await fetch('https://photon.komoot.io/api/?limit=6&lang=en&lat=22&lon=79&layer=city&layer=locality&layer=district&q='+encodeURIComponent(text),{signal:AbortSignal.timeout(15000)});
-if(!r.ok)throw new Error('Place search is busy. Try again in a minute.');
-return(await r.json()).features.map(({properties:p,geometry:g})=>({name:p.name,state:p.state||'',country:p.country||'',cc:p.countrycode,c:g.coordinates}))}
+// Three free search services, tried in turn, so one being down doesn't stop the app
+const json=async url=>{const r=await fetch(url,{signal:AbortSignal.timeout(8000)});if(!r.ok)throw new Error(r.status);return r.json()};
+const openMeteo=async text=>{const[name,...rest]=text.split(',').map(x=>x.trim()),want=rest.filter(Boolean).map(x=>x.toLowerCase());
+const j=await json('https://geocoding-api.open-meteo.com/v1/search?count=20&language=en&name='+encodeURIComponent(name));
+return(j.results||[]).filter(p=>want.every(w=>[p.admin1,p.admin2,p.country].some(v=>v?.toLowerCase().includes(w)))).slice(0,6).map(p=>({name:p.name,state:p.admin1||'',country:p.country||p.name,cc:p.country_code,c:[p.longitude,p.latitude]}))};
+const photon=async text=>(await json('https://photon.komoot.io/api/?limit=6&lang=en&q='+encodeURIComponent(text))).features.map(({properties:p,geometry:g})=>({name:p.name,state:p.state||'',country:p.country||p.name,cc:p.countrycode,c:g.coordinates}));
+// Only used when a video or preview is started, never while typing (their usage rule)
+const nominatim=async text=>(await json('https://nominatim.openstreetmap.org/search?format=jsonv2&addressdetails=1&limit=1&accept-language=en&q='+encodeURIComponent(text))).map(p=>({name:p.name,state:p.address.state||'',country:p.address.country||p.name,cc:p.address.country_code?.toUpperCase(),c:[+p.lon,+p.lat]}));
+async function search(text,final){
+let reached=false;
+for(const service of final?[openMeteo,photon,nominatim]:[openMeteo,photon])
+try{const found=await service(text);reached=true;if(found.length)return found}catch(e){}
+if(!reached)throw new Error('Place search couldn’t be reached. Check your internet and try again.');
+return[]}
 const sub2=p=>p.cc==='IN'?p.state:[p.state,p.country].filter(Boolean).join(', ');
 const region=p=>p.cc==='IN'?p.state||'India':p.country;
 
@@ -90,7 +101,7 @@ list.replaceChildren(...found.map(p=>button([p.name,sub2(p)].filter(Boolean).joi
 input.onblur=()=>setTimeout(()=>{list.hidden=true},250);
 // Pasting "Bikaner, Jaipur, Delhi" or one town per line makes several stops
 input.onpaste=e=>{const parts=e.clipboardData.getData('text').split(/[,\n]+/).map(x=>x.trim()).filter(Boolean);
-if(parts.length<2)return;e.preventDefault();trip.splice(j,s.q?0:1,...parts.map(q=>({q})));render()};
+if(parts.length<3)return;e.preventDefault();trip.splice(j,s.q?0:1,...parts.map(q=>({q})));render()};
 return el('div',{className:'stop'},input,button('↑','Move stop up',()=>{if(j){[trip[j-1],trip[j]]=[trip[j],trip[j-1]];render()}}),button('✕','Remove stop',()=>{trip.splice(j,1);if(!trip.length)trip.push({q:''});render()}),list)}
 $('add').onclick=()=>{trips.push([{q:''},{q:''}]);render()};render();
 let cancelled=false,goal=1;
@@ -257,7 +268,7 @@ light=!record;fps=+$('fp').value;q=light?.75:+$('ql').value;map.setPixelRatio(2*
 await document.fonts.load('700 46px Figtree');
 const legs=[],places=new Set(),regions=new Set(),countries=new Set();
 for(const t of filled){let a;for(const s of t){check();
-if(!s.place){msg('Finding '+s.q+'…');s.place=(await search(s.q))[0];if(!s.place)throw new Error(`Couldn’t find “${s.q}”. Check the spelling.`);await wait(500)}
+if(!s.place){msg('Finding '+s.q+'…');s.place=(await search(s.q,true))[0];if(!s.place)throw new Error(`Couldn’t find “${s.q}”. Check the spelling.`);await wait(500)}
 const b=s.place;places.add(b.c+'');regions.add(region(b));countries.add(b.country);
 if(a&&km(a.c,b.c)>.5){msg('Measuring '+a.name+' to '+b.name+'…');legs.push({a,b,d:await distance(a,b),path:arc(a.c,b.c)})}a=b}}
 save();if(!legs.length)throw new Error('Add at least two different places.');
